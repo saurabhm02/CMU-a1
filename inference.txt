@@ -1,0 +1,68 @@
+Best Places to Learn Inference Engineering
+
+Short answer:
+There is no single best course yet. Inference engineering is still a new field, so the best path is a combination of free university material, the vLLM / SGLang documentation, a few key papers, and hands-on benchmarking. Short paid bootcamps usually only skim APIs and are not worth it for this topic.
+
+If you want one place to start: learn the transformer basics from Andrej Karpathy or Sebastian Raschka, then learn serving by working through the vLLM documentation and the PagedAttention paper while running your own benchmarks.
+
+RECOMMENDED PATH IN ORDER
+
+1. Foundations - how LLM inference actually works
+Learn prefill vs decode, KV cache, why decode is memory-bandwidth bound, and the tradeoff between latency (TTFT, TPOT) and throughput.
+
+- Andrej Karpathy, Neural Networks: Zero to Hero (YouTube) - builds transformers from scratch, best intuition for what is happening inside the model.
+- Sebastian Raschka, Build a Large Language Model (Manning) and sebastianraschka.com - clear articles on attention, KV cache, quantization, and inference.
+- Jay Alammar, The Illustrated Transformer - good visual foundation if transformers are new to you.
+- Stanford CS336: Language Modeling from Scratch (Spring 2025, lectures and assignments are public online) - the best structured university treatment of training and inference systems so far. Use this if you want a course-like sequence.
+
+2. Serving systems - the core skill in practice
+These are the tools production teams actually use. Learn at least one deeply.
+
+- vLLM documentation and blog (docs.vllm.ai) - start here. PagedAttention, continuous batching, prefix caching, chunked prefill, quantization support.
+- SGLang documentation (docs.sglang.ai) - RadixAttention/prefix caching and structured generation, worth comparing with vLLM.
+- Hugging Face LLM Course, Transformers/Optimum docs, and the Hugging Face blog on inference optimization - good explanations of quantization (GPTQ, AWQ, GGUF, FP8) and deployment.
+- PyTorch tutorials on torch.compile and torchao - for quantization and kernel-level optimization in PyTorch.
+- NVIDIA TensorRT-LLM documentation and NVIDIA Deep Learning Institute LLM inference courses - choose this if you will work on NVIDIA production deployments. Vendor-specific, so not the first thing to learn.
+
+3. Key papers - read these four first, others after
+- PagedAttention / vLLM (Kwon et al., 2023) - why KV cache memory management matters.
+- Orca (Yu et al., 2022) - iteration-level scheduling and continuous batching.
+- FlashAttention (Dao et al., 2022; FlashAttention-3, 2024) - IO-aware attention kernels.
+- DistServe (Zhong et al., 2024) and Sarathi-Serve (Agrawal et al., 2024) - disaggregated prefill/decode and chunked prefill.
+After those: speculative decoding papers such as Medusa and EAGLE, and the Splitwise paper on disaggregated serving.
+
+4. Books for deployment context
+- Chip Huyen, AI Engineering (O'Reilly, 2025) - most useful book chapter-set on deployment, inference cost, latency, and monitoring. More product/LLMOps than kernels.
+- Bhagirath Kumar et al., LLM Engineer's Handbook (Packt, 2024) - practical but uneven; use selectively for deployment pipelines, not as a primary source on optimization.
+
+5. Profiling - the skill that separates engineers from API users
+Learn torch.profiler, Nsight Systems (NVIDIA), and basic serving metrics: time to first token (TTFT), time per output token (TPOT/ITL), tokens/sec, GPU memory use, and cost per million tokens. Most optimization work is measuring a bottleneck before changing anything.
+
+HANDS-ON PROJECTS THAT ACTUALLY TEACH IT
+
+1. Serve an open model such as Llama 3.1 8B Instruct or Qwen2.5 with vLLM. Benchmark TTFT, TPOT, and throughput at different batch sizes and context lengths, and calculate KV cache memory yourself to check it against reality.
+2. Compare FP16/BF16 vs FP8 vs AWQ/GPTQ quantization on the same model: memory, speed, and output quality.
+3. Profile one slow run with torch.profiler or Nsight Systems, identify the bottleneck, and fix or tune one thing.
+4. Turn prefix caching on and off under repeated shared prompts and measure the difference. Then try speculative decoding if the model setup supports it.
+5. Write a short report on latency vs throughput vs cost. Inference engineering is mostly this tradeoff, documented clearly.
+
+A SIMPLE 5-WEEK PLAN
+
+Week 1: Karpathy Zero to Hero lectures on transformers and attention, plus Raschka on KV cache. Be able to explain prefill, decode, and KV cache memory size.
+Week 2: vLLM docs end to end. Serve a model locally or on a rented GPU and run the first benchmark.
+Week 3: Read PagedAttention and Orca. Implement or test continuous batching and prefix caching in your setup.
+Week 4: Quantization (FP8, AWQ/GPTQ) with Hugging Face/PyTorch material. Benchmark quality vs speed.
+Week 5: Profiling with torch.profiler/Nsight, read FlashAttention and DistServe, and finish project 3 or 4 above with a written results summary.
+
+WHAT TO SKIP OR TREAT CAREFULLY
+
+- Generic "LLM bootcamps" and most Coursera-style LLM courses: fine for prompting/RAG basics, too shallow for inference optimization.
+- Learning only one vendor stack first (only TensorRT-LLM, or only a cloud API): you will learn commands, not principles. Learn vLLM and the concepts first, then add the vendor tool.
+- Skipping benchmarking: if you are not measuring TTFT, TPOT, throughput, and memory, you are not doing inference engineering yet.
+
+COMMUNITIES FOR QUESTIONS
+
+vLLM and SGLang GitHub/Discord, Hugging Face forums, PyTorch forums, and the GPU MODE (KernelBot/GPU mode) community for kernel-level work.
+
+Bottom line:
+Stanford CS336 + Karpathy/Raschka for theory, vLLM docs + PagedAttention paper for serving, Hugging Face and PyTorch for quantization, and your own benchmarks for real skill. That combination is currently better than any single paid course.

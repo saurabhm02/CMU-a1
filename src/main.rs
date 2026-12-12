@@ -1,13 +1,16 @@
 use async_openai::types::chat::{
-    ChatCompletionRequestMessage, ChatCompletionRequestSystemMessage,
-    ChatCompletionRequestSystemMessageArgs, ChatCompletionRequestUserMessageArgs,
+    ChatCompletionRequestMessage, ChatCompletionRequestSystemMessageArgs,
+    ChatCompletionRequestUserMessageArgs,
 };
 
 use self::llm::LlmClient;
 use self::prompts::system::SYSTEM_PROMPT;
+use self::tools::{execute_tools, send_message_tool};
 
 mod llm;
 mod prompts;
+mod skills;
+mod tools;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -23,16 +26,17 @@ async fn main() -> anyhow::Result<()> {
         .build()?
         .into();
     let user_msg: ChatCompletionRequestMessage = ChatCompletionRequestUserMessageArgs::default()
-        .content("what is the best place to learn inference engineering?".to_string())
+        .content("what is the best place to learn inference engineering? and can can you please save this in a file name inference.txt if this file in not created please create".to_string())
         .build()?
         .into();
 
     let messages = vec![sys_msg, user_msg];
 
-    let ans = llm.query(messages, vec![]).await?;
-    match ans.content {
-        Some(val) => println!("{:?}", val),
-        None => println!("no response from llm!!"),
-    }
+    let ans = llm
+        .run_agent(messages, vec![execute_tools()?, send_message_tool()?])
+        .await?;
+
+    println!("reply from llm: {:?}", ans);
+
     Ok(())
 }
