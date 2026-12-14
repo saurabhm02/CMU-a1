@@ -5,7 +5,7 @@ use async_openai::types::chat::{
 
 use self::llm::LlmClient;
 use self::prompts::system::SYSTEM_PROMPT;
-use self::tools::{execute_tools, send_message_tool};
+use self::tools::{execute_tools, invoke_skill_tool, send_message_tool};
 
 mod llm;
 mod prompts;
@@ -21,20 +21,46 @@ async fn main() -> anyhow::Result<()> {
         std::env::var("AI_MODEL").unwrap_or_else(|_| "google/gemma-4-31b-it:free".to_string());
 
     let llm = LlmClient::new(model, base_url, api_key);
+    let skills = skills::load_skills(std::path::Path::new("src/skills"))?;
+    let mut system_prompt = SYSTEM_PROMPT.to_string();
+    if !skills.is_empty() {
+        system_prompt.push_str("\n\n Available skills (call `invoke_skill` with the skill name to load full instructions):\n");
+        for skill in skills.values() {
+            system_prompt.push_str(&format!("{}\n", skill.metadata));
+        }
+    }
     let sys_msg: ChatCompletionRequestMessage = ChatCompletionRequestSystemMessageArgs::default()
-        .content(SYSTEM_PROMPT.to_string())
+        .content(system_prompt.to_string())
         .build()?
         .into();
+    let task = r#"Fix the bug in `./test_chess_app`:
+
+     # Engine crashes after a game-ending human move
+
+     The chess API returns an internal server error when White makes a legal move
+     that immediately ends the game. For example, submitting `f7g7` from the
+     position below checkmates Black, but `POST /api/move` responds with HTTP 500:
+
+       7k/5Q2/6K1/8/8/8/8/8 w - - 0 1
+
+     A game-ending move should return the final game state normally. The response
+     should report that the game is over, identify the result, and contain no engine
+     reply. Normal non-terminal moves must continue to receive a deterministic
+     engine response.
+
+     Inspect `./test_chess_app`, reproduce the issue, fix it, run the tests, and call `send_message` when done."#;
+
     let user_msg: ChatCompletionRequestMessage = ChatCompletionRequestUserMessageArgs::default()
-        .content("what is the best place to learn inference engineering? and can can you please save this in a file name inference.txt if this file in not created please create".to_string())
+        .content(task)
         .build()?
         .into();
 
     let messages = vec![sys_msg, user_msg];
-
-    let ans = llm
-        .run_agent(messages, vec![execute_tools()?, send_message_tool()?])
-        .await?;
+    let mut tools = vec![execute_tools()?, send_message_tool()?];
+    if !skills.is_empty() {
+        tools.push(invoke_skill_tool()?);
+    }
+    let ans = llm.run_agent(messages, tools, &skills).await?;
 
     println!("reply from llm: {:?}", ans);
 

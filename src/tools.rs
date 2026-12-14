@@ -1,9 +1,12 @@
+use std::collections::HashMap;
 use std::fmt::format;
 use std::process::Command;
 
 use anyhow::{Ok, Result};
 use async_openai::types::chat::{ChatCompletionTool, ChatCompletionTools, FunctionObjectArgs};
 use serde_json::{Value, json};
+
+use crate::skills::{self, Skill};
 
 pub fn execute_tools() -> Result<ChatCompletionTools> {
     let function = FunctionObjectArgs::default()
@@ -90,7 +93,7 @@ fn execute(cmd: &str) -> Result<String> {
     ))
 }
 
-pub fn run_tool(name: &str, agrs: &str) -> Result<String> {
+pub fn run_tool(name: &str, agrs: &str, skills: &HashMap<String, Skill>) -> Result<String> {
     let arg: Value = match serde_json::from_str(agrs) {
         std::result::Result::Ok(val) => val,
         Err(e) => return Ok(format!("Invalude json arguments: {}", e)),
@@ -106,6 +109,13 @@ pub fn run_tool(name: &str, agrs: &str) -> Result<String> {
             let data = arg["message"].as_str().unwrap_or("");
             println!("Final Response: {}", data);
             Ok("message sent".to_string())
+        }
+        "invoke_skill" => {
+            let name = arg["name"].as_str().unwrap_or("");
+            match skills.get(name) {
+                Some(skill) => Ok(skill.content.clone()),
+                None => Ok(format!("Unknown skill: {}", name)),
+            }
         }
         _ => Ok(format!("Unknown tool: {}", name)),
     }

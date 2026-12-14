@@ -25,7 +25,7 @@ pub fn load_skills(path: &Path) -> Result<HashMap<String, Skill>> {
     let mut skills = HashMap::new();
 
     println!("path directory: {:?}", path);
-
+    println!("skills: {:?}", skills);
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let file = entry.path().join("SKILL.md");
@@ -33,13 +33,14 @@ pub fn load_skills(path: &Path) -> Result<HashMap<String, Skill>> {
             continue;
         }
 
+        println!("path: {:?}", file);
         let content =
             fs::read_to_string(&file).with_context(|| format!("Failed to read: {:?}", file))?;
         let (fm, body) = parse_skills(&content)
             .with_context(|| format!("Invalid skill format in: {:?}", file))?;
 
         ensure!(
-            skills.contains_key(&fm.name),
+            !skills.contains_key(&fm.name),
             "Duplicate skill: {}",
             fm.name
         );

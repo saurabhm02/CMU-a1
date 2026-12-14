@@ -1,11 +1,16 @@
+use std::collections::HashMap;
+
 use anyhow::Result;
 use async_openai::types::chat::{
     ChatCompletionMessageToolCalls, ChatCompletionRequestAssistantMessageArgs,
-    ChatCompletionRequestMessage, ChatCompletionRequestToolMessageArgs,
+    ChatCompletionRequestMessage, ChatCompletionRequestSystemMessageArgs,
+    ChatCompletionRequestToolMessageArgs, ChatCompletionRequestUserMessageArgs,
     ChatCompletionResponseMessage, ChatCompletionTools, CreateChatCompletionRequestArgs,
 };
 use async_openai::{Client, config::OpenAIConfig};
 
+use crate::prompts::compaction::COMPACTION_PROMPT;
+use crate::skills::Skill;
 use crate::tools;
 
 pub struct LlmClient {
@@ -63,8 +68,10 @@ impl LlmClient {
         &self,
         mut messages: Vec<ChatCompletionRequestMessage>,
         tools: Vec<ChatCompletionTools>,
+        skills: &HashMap<String, Skill>,
     ) -> Result<String> {
-        for i in 0..10 {
+        for i in 0..100 {
+            let output = self.compact_context(&mut messages, 12_000, 6).await?;
             let res = self.query(messages.clone(), tools.clone()).await?;
             println!("this is the {i}th call, and the response is : {:?}\n", res);
             let mut assistant_builder = ChatCompletionRequestAssistantMessageArgs::default();
@@ -82,11 +89,12 @@ impl LlmClient {
                 for tc in tool_calls {
                     if let ChatCompletionMessageToolCalls::Function(call) = tc {
                         let output =
-                            tools::run_tool(&call.function.name, &call.function.arguments)?;
+                            tools::run_tool(&call.function.name, &call.function.arguments, skills)?;
                         if &call.function.name == "send_message" {
                             return Ok(output);
                         }
                         println!("tool called: {:?} and tool response: {}\n", call, output);
+                        let output = Self::truncate_tool_output(output, 8_000);
 
                         let tool_msg: ChatCompletionRequestMessage =
                             ChatCompletionRequestToolMessageArgs::default()
@@ -102,5 +110,88 @@ impl LlmClient {
             }
         }
         Err(anyhow::anyhow!("Step limit reached!!"))
+    }
+
+    fn estimate_tokens(messages: &[ChatCompletionRequestMessage]) -> usize {
+        let json_len = serde_json::to_string(messages)
+            .map(|s| s.len())
+            .unwrap_or(0);
+        json_len / 4
+    }
+
+    fn truncate_tool_output(text: String, max_chars: usize) -> String {
+        let total = text.chars().count();
+
+        if total <= max_chars {
+            return text;
+        }
+
+        let truncated: String = text.chars().take(max_chars).collect();
+        format!(
+            "{}\n\n...[truncated {} chars]",
+            truncated,
+            total - max_chars
+        )
+    }
+
+    pub async fn compact_context(
+        &self,
+        messages: &mut Vec<ChatCompletionRequestMessage>,
+        threshold: usize,
+        recent: usize,
+    ) -> Result<bool> {
+        if messages.len() <= 2 + recent {
+            return Ok(false);
+        }
+
+        let est = Self::estimate_tokens(messages);
+        if est <= threshold {
+            return Ok(false);
+        }
+
+        println!(
+            "[compaction] estimated {} tokens > {} threshold, compacting...",
+            est, threshold
+        );
+
+        let mut split_end = messages.len() - recent;
+        while split_end > 2 && matches!(messages[split_end], ChatCompletionRequestMessage::Tool(_))
+        {
+            split_end -= 1;
+        }
+        if split_end <= 2 {
+            return Ok(false);
+        }
+        let middle = &messages[2..split_end];
+        let middle_json = serde_json::to_string_pretty(middle)?;
+
+        let compact_sys: ChatCompletionRequestMessage =
+            ChatCompletionRequestSystemMessageArgs::default()
+                .content(COMPACTION_PROMPT.to_string())
+                .build()?
+                .into();
+
+        let compact_user: ChatCompletionRequestMessage =
+            ChatCompletionRequestUserMessageArgs::default()
+                .content(format!(
+                    "Summarise these earlier messages : \n{}",
+                    middle_json
+                ))
+                .build()?
+                .into();
+
+        let summary_res = self.query(vec![compact_sys, compact_user], vec![]).await?;
+        let content = summary_res
+            .content
+            .unwrap_or_else(|| "(no summary)".to_string());
+
+        let summary_entry: ChatCompletionRequestMessage =
+            ChatCompletionRequestAssistantMessageArgs::default()
+                .content(format!("[Compacted earlier content]\n {}", content))
+                .build()?
+                .into();
+
+        messages.splice(2..split_end, [summary_entry]);
+        Ok(true)
     }
 }
