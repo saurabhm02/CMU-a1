@@ -1,18 +1,344 @@
-diff --git a/test_chess_app/src/chess_app/game.py b/test_chess_app/src/chess_app/game.py
-index f153e00..33262d3 100644
---- a/test_chess_app/src/chess_app/game.py
-+++ b/test_chess_app/src/chess_app/game.py
-@@ -75,9 +75,10 @@ class ChessGame:
-             human_state = self._state_unlocked()
+diff --git a/patch.txt b/patch.txt
+index 375f448..e69de29 100644
+--- a/patch.txt
++++ b/patch.txt
+@@ -1,18 +0,0 @@
+-diff --git a/test_chess_app/src/chess_app/game.py b/test_chess_app/src/chess_app/game.py
+-index f153e00..33262d3 100644
+---- a/test_chess_app/src/chess_app/game.py
+-+++ b/test_chess_app/src/chess_app/game.py
+-@@ -75,9 +75,10 @@ class ChessGame:
+-             human_state = self._state_unlocked()
+- 
+-             engine_move: str | None = None
+--            reply = self._choose_engine_move()
+--            engine_move = reply.uci()
+--            self._record_and_push(reply)
+-+            if self._board.outcome(claim_draw=True) is None:
+-+                reply = self._choose_engine_move()
+-+                engine_move = reply.uci()
+-+                self._record_and_push(reply)
+- 
+-             state = self._state_unlocked()
+-             state["human_move"] = move.uci()
+diff --git a/src/llm.rs b/src/llm.rs
+index d71a0c8..1e55231 100644
+--- a/src/llm.rs
++++ b/src/llm.rs
+@@ -1,5 +1,3 @@
+-use std::collections::HashMap;
+-
+ use anyhow::Result;
+ use async_openai::types::chat::{
+     ChatCompletionMessageToolCalls, ChatCompletionRequestAssistantMessageArgs,
+@@ -8,10 +6,11 @@ use async_openai::types::chat::{
+     ChatCompletionResponseMessage, ChatCompletionTools, CreateChatCompletionRequestArgs,
+ };
+ use async_openai::{Client, config::OpenAIConfig};
++use std::collections::HashMap;
  
-             engine_move: str | None = None
--            reply = self._choose_engine_move()
--            engine_move = reply.uci()
--            self._record_and_push(reply)
-+            if self._board.outcome(claim_draw=True) is None:
-+                reply = self._choose_engine_move()
-+                engine_move = reply.uci()
-+                self._record_and_push(reply)
+ use crate::prompts::compaction::COMPACTION_PROMPT;
+ use crate::skills::Skill;
+-use crate::tools;
++use crate::tools::{chess_tools, tools};
  
-             state = self._state_unlocked()
-             state["human_move"] = move.uci()
+ pub struct LlmClient {
+     client: Client<OpenAIConfig>,
+@@ -51,7 +50,6 @@ impl LlmClient {
+         if !tools.is_empty() {
+             req.tools(tools);
+         }
+-        println!("callng llm request: {:?}\n", req);
+ 
+         let response = self.client.chat().create(req.build()?).await?;
+         let message = response
+@@ -71,9 +69,12 @@ impl LlmClient {
+         skills: &HashMap<String, Skill>,
+     ) -> Result<String> {
+         for i in 0..100 {
+-            let output = self.compact_context(&mut messages, 12_000, 6).await?;
++            self.compact_context(&mut messages, 12_000, 6).await?;
+             let res = self.query(messages.clone(), tools.clone()).await?;
+-            println!("this is the {i}th call, and the response is : {:?}\n", res);
++            println!("[step {i}]");
++            if let Some(content) = &res.content {
++                println!("  assistant: {}", content);
++            }
+             let mut assistant_builder = ChatCompletionRequestAssistantMessageArgs::default();
+ 
+             if let Some(content) = &res.content {
+@@ -93,7 +94,11 @@ impl LlmClient {
+                         if &call.function.name == "send_message" {
+                             return Ok(output);
+                         }
+-                        println!("tool called: {:?} and tool response: {}\n", call, output);
++                        let preview: String = output.chars().take(200).collect();
++                        println!(
++                            "  tool {}({}) -> {}",
++                            call.function.name, call.function.arguments, preview
++                        );
+                         let output = Self::truncate_tool_output(output, 8_000);
+ 
+                         let tool_msg: ChatCompletionRequestMessage =
+@@ -194,4 +199,70 @@ impl LlmClient {
+         messages.splice(2..split_end, [summary_entry]);
+         Ok(true)
+     }
++
++    pub async fn run_chess_agent(
++        &self,
++        mut messages: Vec<ChatCompletionRequestMessage>,
++        tools: Vec<ChatCompletionTools>,
++        skills: &HashMap<String, Skill>,
++        server_url: &str,
++    ) -> Result<String> {
++        for i in 0..40 {
++            self.compact_context(&mut messages, 12_000, 6).await?;
++
++            let res = self.query(messages.clone(), tools.clone()).await?;
++            println!("[[chess] step {i}]");
++            if let Some(content) = &res.content {
++                println!("  assistant: {}", content);
++            }
++            let mut assistant_builder = ChatCompletionRequestAssistantMessageArgs::default();
++            if let Some(content) = &res.content {
++                assistant_builder.content(content.clone());
++            }
++
++            if let Some(tool_calls) = &res.tool_calls {
++                assistant_builder.tool_calls(tool_calls.clone());
++            }
++
++            messages.push(assistant_builder.build()?.into());
++
++            if let Some(tool_calls) = &res.tool_calls {
++                for tc in tool_calls {
++                    if let ChatCompletionMessageToolCalls::Function(call) = tc {
++                        let output = chess_tools::run_chess_tool(
++                            &call.function.name,
++                            &call.function.arguments,
++                            server_url,
++                            skills,
++                        )
++                        .await?;
++                        let preview: String = output.chars().take(200).collect();
++                        println!(
++                            " [chess]  tool {}({}) -> {}",
++                            call.function.name, call.function.arguments, preview
++                        );
++                        if call.function.name == "send_message"
++                            || (call.function.name == "play_move"
++                                && output.contains("\"game over\": true"))
++                        {
++                            return Ok(output);
++                        }
++
++                        let output = Self::truncate_tool_output(output, 8_000);
++                        let tool_msg: ChatCompletionRequestMessage =
++                            ChatCompletionRequestToolMessageArgs::default()
++                                .tool_call_id(call.id.clone())
++                                .content(output)
++                                .build()?
++                                .into();
++                        messages.push(tool_msg);
++                    }
++                }
++            } else if let Some(content) = res.content {
++                return Ok(content);
++            }
++        }
++
++        Err(anyhow::anyhow!("Chess step limit reached!!"))
++    }
+ }
+diff --git a/src/main.rs b/src/main.rs
+index 64a5d37..8f32926 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -5,7 +5,10 @@ use async_openai::types::chat::{
+ 
+ use self::llm::LlmClient;
+ use self::prompts::system::SYSTEM_PROMPT;
+-use self::tools::{execute_tools, invoke_skill_tool, send_message_tool};
++use self::tools::chess_tools::{
++    play_move, play_move_tool, run_chess_tool, run_python_tool, simulate_move_tool,
++};
++use crate::tools::tools::{execute_tools, invoke_skill_tool, send_message_tool};
+ 
+ mod llm;
+ mod prompts;
+@@ -55,14 +58,43 @@ async fn main() -> anyhow::Result<()> {
+         .build()?
+         .into();
+ 
+-    let messages = vec![sys_msg, user_msg];
++    let messages = vec![sys_msg.clone(), user_msg];
+     let mut tools = vec![execute_tools()?, send_message_tool()?];
+     if !skills.is_empty() {
+         tools.push(invoke_skill_tool()?);
+     }
+-    let ans = llm.run_agent(messages, tools, &skills).await?;
+ 
+-    println!("reply from llm: {:?}", ans);
++    let _is_chess = std::env::args().any(|a| a == "--chess");
++
++    if _is_chess {
++        let chess_tools = vec![
++            play_move_tool()?,
++            simulate_move_tool()?,
++            run_python_tool()?,
++            invoke_skill_tool()?,
++            send_message_tool()?,
++        ];
++
++        let chess_task = "Play White on http://127.0.0.1:8000 and win the game. Invoke `select-move` first if available.";
++        let chess_user: ChatCompletionRequestMessage =
++            ChatCompletionRequestUserMessageArgs::default()
++                .content(chess_task)
++                .build()?
++                .into();
++
++        let ans = llm
++            .run_chess_agent(
++                vec![sys_msg, chess_user],
++                chess_tools,
++                &skills,
++                "http://127.0.0.1:8000",
++            )
++            .await?;
++        println!("Chess finished:\n{}", ans);
++    } else {
++        let ans = llm.run_agent(messages, tools, &skills).await?;
++        println!("reply from llm: {:?}", ans);
++    }
+ 
+     Ok(())
+ }
+diff --git a/src/tools.rs b/src/tools.rs
+deleted file mode 100644
+index ec81a26..0000000
+--- a/src/tools.rs
++++ /dev/null
+@@ -1,122 +0,0 @@
+-use std::collections::HashMap;
+-use std::fmt::format;
+-use std::process::Command;
+-
+-use anyhow::{Ok, Result};
+-use async_openai::types::chat::{ChatCompletionTool, ChatCompletionTools, FunctionObjectArgs};
+-use serde_json::{Value, json};
+-
+-use crate::skills::{self, Skill};
+-
+-pub fn execute_tools() -> Result<ChatCompletionTools> {
+-    let function = FunctionObjectArgs::default()
+-        .name("execute")
+-        .description("Execute a bash command and return the output stdout/stderror")
+-        .parameters(json!({
+-          "type": "object",
+-          "properties":  {
+-              "command": {
+-                  "type": "string",
+-                  "description": "The bash command to execute"
+-              }
+-          },
+-          "required": ["command"],
+-          "additionalProperties": false,
+-        }))
+-        .build()?;
+-
+-    Ok(ChatCompletionTools::Function(ChatCompletionTool {
+-        function,
+-    }))
+-}
+-
+-pub fn send_message_tool() -> Result<ChatCompletionTools> {
+-    let function = FunctionObjectArgs::default()
+-        .name("send_message")
+-        .description("Send a final message to the user when the task is completed")
+-        .parameters(json!({
+-            "type": "object",
+-            "properties": {
+-                "message": {
+-                    "type": "string",
+-                    "description": "The final response or summary to send"
+-                }
+-            },
+-            "required": ["message"],
+-            "additionalProperties": false,
+-        }))
+-        .build()?;
+-
+-    Ok(ChatCompletionTools::Function(ChatCompletionTool {
+-        function,
+-    }))
+-}
+-
+-pub fn invoke_skill_tool() -> Result<ChatCompletionTools> {
+-    let function = FunctionObjectArgs::default()
+-        .name("invoke_skill")
+-        .description("Load the Full instructions of an available skill by name")
+-        .parameters(json!({
+-            "type": "object",
+-            "properties": {
+-                "name": {
+-                    "type": "string",
+-                    "description": "The skill's directory name, for example 'submit-task'."
+-                }
+-            },
+-            "required": ["name"],
+-            "additionalProperties": false,
+-
+-        }))
+-        .build()?;
+-
+-    Ok(ChatCompletionTools::Function(ChatCompletionTool {
+-        function,
+-    }))
+-}
+-
+-fn execute(cmd: &str) -> Result<String> {
+-    let output = if cfg!(target_os = "windows") {
+-        Command::new("cmd").args(["/C", cmd]).output()?
+-    } else {
+-        Command::new("sh").args(["-c", cmd]).output()?
+-    };
+-
+-    let std_out = String::from_utf8_lossy(&output.stdout);
+-    let std_err = String::from_utf8_lossy(&output.stderr);
+-
+-    Ok(format!(
+-        "exit_code: {}\nstdout: {}\nstderr: {}",
+-        output.status.code().unwrap_or(-1),
+-        std_out,
+-        std_err
+-    ))
+-}
+-
+-pub fn run_tool(name: &str, agrs: &str, skills: &HashMap<String, Skill>) -> Result<String> {
+-    let arg: Value = match serde_json::from_str(agrs) {
+-        std::result::Result::Ok(val) => val,
+-        Err(e) => return Ok(format!("Invalude json arguments: {}", e)),
+-    };
+-
+-    match name {
+-        "execute" => {
+-            let cmd = arg["command"].as_str().unwrap_or("");
+-            execute(cmd)
+-        }
+-
+-        "send_message" => {
+-            let data = arg["message"].as_str().unwrap_or("");
+-            println!("Final Response: {}", data);
+-            Ok("message sent".to_string())
+-        }
+-        "invoke_skill" => {
+-            let name = arg["name"].as_str().unwrap_or("");
+-            match skills.get(name) {
+-                Some(skill) => Ok(skill.content.clone()),
+-                None => Ok(format!("Unknown skill: {}", name)),
+-            }
+-        }
+-        _ => Ok(format!("Unknown tool: {}", name)),
+-    }
+-}

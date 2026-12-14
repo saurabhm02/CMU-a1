@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fmt::format;
 use std::process::Command;
 
 use anyhow::{Ok, Result};
